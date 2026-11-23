@@ -21,16 +21,20 @@ import no.digipost.security.ocsp.OcspLookup;
 import no.digipost.security.ocsp.OcspUtils;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.bouncycastle.cert.ocsp.BasicOCSPResp;
+import org.bouncycastle.cert.ocsp.CertificateID;
 import org.bouncycastle.cert.ocsp.OCSPException;
 import org.bouncycastle.cert.ocsp.RevokedStatus;
 import org.bouncycastle.cert.ocsp.SingleResp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.security.GeneralSecurityException;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -129,9 +133,8 @@ public class CertificateValidator {
     }
 
     private CertStatus ocspLookup(TrustedCertificateAndIssuer certificateAndIssuer, CertificateValidatorConfig config) {
-        return certificateAndIssuer
-                .ocspLookupRequest
-                .map(OcspLookup::new)
+        Optional<OcspLookup> ocspLookup = certificateAndIssuer.ocspLookupRequest.map(OcspLookup::new);
+        return ocspLookup
                 .flatMap(lookup -> {
                     try {
                         return Optional.of(lookup.executeUsing(client));
@@ -166,6 +169,9 @@ public class CertificateValidator {
                                 LOG.warn("OCSP signing certificate is '{}': {}", certStatus, describe(ocspSignatureValidationCertificate));
                                 return certStatus;
                             }
+                            if (!isIssuedBy(ocspSignatureValidationCertificate, certificateAndIssuer.issuer)) {
+                                return UNDECIDED;
+                            }
                         } else {
                             ocspSignatureValidationCertificate = certificateAndIssuer.issuer;
                         }
@@ -175,7 +181,17 @@ public class CertificateValidator {
                             return UNDECIDED;
                         }
 
+                        CertificateID requestedCertificateId = ocspLookup.get().certificateId;
+                        Instant now = clock.instant();
+                        boolean foundRequestedCertificate = false;
                         for (SingleResp cresp : basix.getResponses()) {
+                            if (!isSameCertificate(requestedCertificateId, cresp.getCertID())) {
+                                continue;
+                            }
+                            foundRequestedCertificate = true;
+                            if (!(cresp.getCertStatus() instanceof RevokedStatus) && !isCurrent(cresp, now, config)) {
+                                return UNDECIDED;
+                            }
                             if (cresp.getCertStatus() != GOOD) {
                                 if (cresp.getCertStatus() instanceof RevokedStatus) {
                                     RevokedStatus s = (RevokedStatus) cresp.getCertStatus();
@@ -187,6 +203,9 @@ public class CertificateValidator {
                                     return UNDECIDED;
                                 }
                             }
+                        }
+                        if (!foundRequestedCertificate) {
+                            return UNDECIDED;
                         }
                         LOG.debug("OCSP response for {} returned status GOOD", certificateAndIssuer);
                         return OK;
@@ -210,6 +229,31 @@ public class CertificateValidator {
             ocspSigningCertificate = Optional.empty();
         }
         return ocspSigningCertificate;
+    }
+
+    private static boolean isSameCertificate(CertificateID requested, CertificateID responded) {
+        return requested.getHashAlgOID().equals(responded.getHashAlgOID())
+                && requested.getSerialNumber().equals(responded.getSerialNumber())
+                && Arrays.equals(requested.getIssuerNameHash(), responded.getIssuerNameHash())
+                && Arrays.equals(requested.getIssuerKeyHash(), responded.getIssuerKeyHash());
+    }
+
+    private static boolean isCurrent(SingleResp response, Instant now, CertificateValidatorConfig config) {
+        Instant thisUpdate = response.getThisUpdate().toInstant();
+        Instant nextUpdate = Optional.ofNullable(response.getNextUpdate()).map(Date::toInstant).orElse(thisUpdate.plus(config.ocspMaxAgeWithoutNextUpdate));
+        return !thisUpdate.isAfter(now.plus(config.ocspAllowedClockSkew)) && now.isBefore(nextUpdate.plus(config.ocspAllowedClockSkew));
+    }
+
+    private static boolean isIssuedBy(X509Certificate certificate, X509Certificate issuer) {
+        if (!certificate.getIssuerX500Principal().equals(issuer.getSubjectX500Principal())) {
+            return false;
+        }
+        try {
+            certificate.verify(issuer.getPublicKey());
+            return true;
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
     }
 
 
