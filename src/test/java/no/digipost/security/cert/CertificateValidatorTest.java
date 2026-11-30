@@ -23,9 +23,22 @@ import no.digipost.security.ocsp.OcspResponses;
 import no.digipost.security.ocsp.OcspResult;
 import no.digipost.time.ControllableClock;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.cert.ocsp.BasicOCSPResp;
+import org.bouncycastle.cert.ocsp.CertificateStatus;
 import org.bouncycastle.cert.ocsp.OCSPResp;
+import org.bouncycastle.cert.ocsp.RevokedStatus;
 import org.bouncycastle.cert.ocsp.SingleResp;
+import org.bouncycastle.cert.ocsp.UnknownStatus;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.util.Encodable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -38,15 +51,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.KeyPair;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Date;
 
 import static java.util.Optional.ofNullable;
 import static no.digipost.DiggExceptions.applyUnchecked;
@@ -62,6 +79,7 @@ import static no.digipost.security.cert.CertificatesForTesting.digipostUtstedtTe
 import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetsTestsertifikat;
 import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetssertifikat;
 import static no.digipost.security.cert.OcspPolicy.ALWAYS_DO_OCSP_LOOKUP_EXCEPT_DIGIPOST_ISSUED;
+import static org.bouncycastle.cert.ocsp.CertificateStatus.GOOD;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.mock;
@@ -90,8 +108,12 @@ class CertificateValidatorTest {
 
     @BeforeEach
     void stubHttpClientAndInitCertificateValidator() throws Exception {
-        prodValidator = new CertificateValidator(MOST_STRICT, prodTrust, ocsp.httpClient);
-        qaValidator = new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED), qaTrust, ocsp.httpClient);
+        prodValidator = new CertificateValidator(MOST_STRICT
+                .ignoreCustomSigningCertificatesInOcspResponses()
+                .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient);
+        qaValidator = new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED)
+                .ignoreCustomSigningCertificatesInOcspResponses()
+                .validateOcspResponseSignatureUsing((resp, cert) -> true), qaTrust, ocsp.httpClient);
     }
 
 
@@ -109,7 +131,7 @@ class CertificateValidatorTest {
 
     @Test
     void prodCertificatesAreTrusted() throws Exception {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp-url"), 200, OcspResponses.OK_OLD));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp-url"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)));
 
         assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(OK));
         assertThat(qaValidator.validateCert(digipostVirksomhetssertifikat()), is(OK));
@@ -137,7 +159,7 @@ class CertificateValidatorTest {
         assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
         ocsp.verifyOcspLookupRequest(times(1));
 
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_OLD));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)));
         assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
         ocsp.verifyNoMoreRequests();
 
@@ -150,7 +172,7 @@ class CertificateValidatorTest {
 
     @Test
     void undecidedOcspLookupWillUseOldOkResponseForUpTo48Hours() {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_OLD));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)));
 
         prodValidator.validateCert(digipostVirksomhetssertifikat());
         prodValidator.validateCert(digipostVirksomhetssertifikat());
@@ -173,7 +195,7 @@ class CertificateValidatorTest {
 
     @Test
     void revokedCertificate() {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.REVOKED));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), revoked())));
 
         assertThat(new CertificateValidator(MOST_STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
@@ -183,7 +205,7 @@ class CertificateValidatorTest {
 
     @Test
     void cachesRevokedStatusForever() {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.REVOKED));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), revoked())));
 
         CertificateValidator validator = new CertificateValidator(MOST_STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
@@ -206,7 +228,7 @@ class CertificateValidatorTest {
 
     @Test
     void unknownCertificateFromOcspIsUndecidedInProductionAndOkForQA() {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.UNKNOWN));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), new UnknownStatus())));
 
         assertThat(new CertificateValidator(MOST_STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
@@ -233,7 +255,7 @@ class CertificateValidatorTest {
 
     @Test
     void signatureVerificationFailureIsUndecidedInProductionAndOkForQA() throws Exception {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_OLD));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)));
 
         assertThat(new CertificateValidator(MOST_STRICT
                 .validateOcspResponseSignatureUsing((resp, cert) -> false),
@@ -256,7 +278,9 @@ class CertificateValidatorTest {
 
     @Test
     void alreadyKnownCertificatesIsOkEvenOnFailingOcspHttpRequest() throws Exception {
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_OLD));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)),
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetsTestsertifikat(), GOOD)));
 
         assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(OK));
         assertThat(qaValidator.validateCert(digipostVirksomhetsTestsertifikat()), is(OK));
@@ -288,7 +312,7 @@ class CertificateValidatorTest {
                 MOST_STRICT.ignoreCustomSigningCertificatesInOcspResponses().validateOcspResponseSignatureUsing((ocspResponse, issuer) -> true),
                 trust, ocsp.httpClient);
 
-        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.REVOKED));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetsTestsertifikat(), revoked())));
 
         assertThat(alwaysOcspValidator.validateCert(digipostCertWithoutOcspResponderUrl), is(UNDECIDED));
         ocsp.verifyNeverAnyRequests();
@@ -300,14 +324,123 @@ class CertificateValidatorTest {
 
     @Test
     void validateBuypassSeid2Cert() throws IOException {
-        ControllableClock clockForValidSeid2Certs = ControllableClock.freezedAt(LocalDateTime.of(2021, 8, 24, 12, 5));
+        ControllableClock clockForValidSeid2Certs = ControllableClock.freezedAt(Instant.parse("2021-08-10T15:00:00Z"));
         Trust qaTrustForValidSeid2Certs = new TrustFactory(clockForValidSeid2Certs).seid2.buypassTestEnterpriseCertificates();
-        CertificateValidator validator = new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED), qaTrustForValidSeid2Certs, ocsp.httpClient);
+        CertificateValidator validator = new CertificateValidator(MOST_STRICT, qaTrustForValidSeid2Certs, ocsp.httpClient);
 
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_SEID2_BUYPASS));
 
         assertThat(validator.validateCert(BUYPASS_SEID_2_CERT), is(OK));
-        assertThat(validator.validateCert(BUYPASS_SEID_2_E_SEAL_CERT), is(OK));
+        assertThat(validator.validateCert(BUYPASS_SEID_2_E_SEAL_CERT), is(UNDECIDED));
+    }
+
+    @Test
+    void okResponseForAnotherCertificateIsUndecided() {
+        X509Certificate certificate = digipostVirksomhetssertifikat();
+        byte[] okForAnotherCertificate = OcspResponses.create(issuerOf(certificate), certificate.getSerialNumber().add(BigInteger.ONE), GOOD, clock.instant(), clock.instant().plus(Duration.ofHours(8)));
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, okForAnotherCertificate));
+
+        assertThat(prodValidator.validateCert(certificate), is(UNDECIDED));
+    }
+
+    @Test
+    void responseWithoutAnyCertificateStatusIsUndecided() {
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.createWithoutAnyCertificateStatus(clock.instant())));
+
+        assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
+    }
+
+    @Test
+    void responseAfterNextUpdateIsUndecided() {
+        Instant now = clock.instant();
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(9)), now.minus(Duration.ofHours(1)))));
+
+        assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
+    }
+
+    @Test
+    void outdatedRevokedResponseIsRevoked() {
+        Instant now = clock.instant();
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), revoked(), now.minus(Duration.ofHours(9)), now.minus(Duration.ofHours(1)))));
+
+        assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(REVOKED));
+    }
+
+    @Test
+    void responseWithoutNextUpdateIsValidForEightHours() {
+        Instant now = clock.instant();
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(7)), null)),
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(9)), null)));
+
+        assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(OK));
+        assertThat(new CertificateValidator(MOST_STRICT
+                .ignoreCustomSigningCertificatesInOcspResponses()
+                .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient)
+                .validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
+    }
+
+    @Test
+    void maxAgeAndClockSkewForOcspResponsesAreConfigurable() {
+        Instant now = clock.instant();
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(9)), null)),
+                new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.plus(Duration.ofMinutes(9)), null)));
+        CertificateValidatorConfig config = MOST_STRICT
+                .ignoreCustomSigningCertificatesInOcspResponses()
+                .validateOcspResponseSignatureUsing((resp, cert) -> true);
+
+        assertThat(new CertificateValidator(config.withOcspMaxAgeWithoutNextUpdate(Duration.ofHours(10)), prodTrust, ocsp.httpClient)
+                .validateCert(digipostVirksomhetssertifikat()), is(OK));
+        assertThat(new CertificateValidator(config.withOcspAllowedClockSkew(Duration.ofMinutes(10)), prodTrust, ocsp.httpClient)
+                .validateCert(digipostVirksomhetssertifikat()), is(OK));
+    }
+
+    @Test
+    void responseFromTheFutureIsUndecided() {
+        Instant now = clock.instant();
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.plus(Duration.ofMinutes(10)), now.plus(Duration.ofHours(8)))));
+
+        assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
+    }
+
+    @Test
+    void ocspSigningCertificateFromAnotherTrustedCaIsUndecided() throws Exception {
+        KeyPair otherCaKey = OcspResponses.newKeyPair();
+        X509Certificate otherCa = certificate("CN=Other CA", otherCaKey, "CN=Other CA", otherCaKey, Extension.basicConstraints, new BasicConstraints(true));
+        KeyPair ocspSignerKey = OcspResponses.newKeyPair();
+        X509Certificate ocspSigner = certificate("CN=Other CA OCSP", ocspSignerKey, "CN=Other CA", otherCaKey, Extension.extendedKeyUsage, new ExtendedKeyUsage(KeyPurposeId.id_kp_OCSPSigning));
+        Trust trust = Trust.merge(prodTrust, Trust.in(clock, otherCa));
+
+        X509Certificate certificate = digipostVirksomhetssertifikat();
+        byte[] response = OcspResponses.create(issuerOf(certificate), certificate.getSerialNumber(), GOOD, clock.instant(), clock.instant().plus(Duration.ofHours(8)), ocspSignerKey, ocspSigner);
+        ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, response));
+
+        assertThat(new CertificateValidator(MOST_STRICT, trust, ocsp.httpClient).validateCert(certificate), is(UNDECIDED));
+    }
+
+    private X509Certificate issuerOf(X509Certificate certificate) {
+        return qaTrust.resolveCertPath(certificate).getTrustedCertificateAndIssuer().issuer;
+    }
+
+    private byte[] ocspResponseFor(X509Certificate certificate, CertificateStatus status) {
+        return ocspResponseFor(certificate, status, clock.instant(), clock.instant().plus(Duration.ofHours(8)));
+    }
+
+    private byte[] ocspResponseFor(X509Certificate certificate, CertificateStatus status, Instant thisUpdate, Instant nextUpdate) {
+        return OcspResponses.create(issuerOf(certificate), certificate.getSerialNumber(), status, thisUpdate, nextUpdate);
+    }
+
+    private RevokedStatus revoked() {
+        return new RevokedStatus(Date.from(clock.instant().minus(Duration.ofDays(1))), 0);
+    }
+
+    private X509Certificate certificate(String subject, KeyPair subjectKey, String issuer, KeyPair issuerKey, ASN1ObjectIdentifier extension, ASN1Encodable extensionValue) throws Exception {
+        Instant now = clock.instant();
+        return new JcaX509CertificateConverter().getCertificate(new JcaX509v3CertificateBuilder(
+                new X500Name(issuer), BigInteger.valueOf(now.toEpochMilli()), Date.from(now.minus(Duration.ofDays(1))), Date.from(now.plus(Duration.ofDays(1))), new X500Name(subject), subjectKey.getPublic())
+                .addExtension(extension, true, extensionValue)
+                .build(new JcaContentSignerBuilder("SHA256withRSA").build(issuerKey.getPrivate())));
     }
 
     private static final Logger LOG = LoggerFactory.getLogger(CertificateValidatorTest.class);

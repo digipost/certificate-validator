@@ -15,6 +15,7 @@
  */
 package no.digipost.security.cert;
 
+import java.time.Duration;
 import java.util.EnumSet;
 import java.util.Set;
 
@@ -34,7 +35,7 @@ public class CertificateValidatorConfig {
      * {@link #withOcspPolicy(OcspPolicy)} or {@link #allowOcspResults(CertStatus...)}.
      */
     public static final CertificateValidatorConfig MOST_STRICT =
-            new CertificateValidatorConfig(ALWAYS_DO_OCSP_LOOKUP, EnumSet.of(OK), OcspSignatureValidator.DEFAULT, false);
+            new CertificateValidatorConfig(ALWAYS_DO_OCSP_LOOKUP, EnumSet.of(OK), OcspSignatureValidator.DEFAULT, false, Duration.ofHours(8), Duration.ofMinutes(5));
 
     final OcspPolicy ocspPolicy;
 
@@ -42,6 +43,8 @@ public class CertificateValidatorConfig {
 
     final OcspSignatureValidator ocspSignatureValidator;
     final boolean ignoreCustomSigningCertificatesInOcspResponses;
+    final Duration ocspMaxAgeWithoutNextUpdate;
+    final Duration ocspAllowedClockSkew;
 
     public boolean allowsOcspResult(CertStatus status) {
         return allowedOcspResults.contains(status);
@@ -51,28 +54,40 @@ public class CertificateValidatorConfig {
             OcspPolicy ocspPolicy,
             Set<CertStatus> allowedOcspResults,
             OcspSignatureValidator ocspSignatureValidator,
-            boolean ignoreCustomSigningCertificatesInOcspResponses) {
+            boolean ignoreCustomSigningCertificatesInOcspResponses,
+            Duration ocspMaxAgeWithoutNextUpdate,
+            Duration ocspAllowedClockSkew) {
 
         this.ocspPolicy = ocspPolicy;
         this.allowedOcspResults = unmodifiableSet(allowedOcspResults);
         this.ocspSignatureValidator = ocspSignatureValidator;
         this.ignoreCustomSigningCertificatesInOcspResponses = ignoreCustomSigningCertificatesInOcspResponses;
+        this.ocspMaxAgeWithoutNextUpdate = ocspMaxAgeWithoutNextUpdate;
+        this.ocspAllowedClockSkew = ocspAllowedClockSkew;
     }
 
     public CertificateValidatorConfig withOcspPolicy(OcspPolicy ocspPolicy) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
+        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
     }
 
     public CertificateValidatorConfig allowOcspResults(CertStatus ... allowedOcspResults) {
-        return new CertificateValidatorConfig(ocspPolicy, EnumSet.of(OK, allowedOcspResults), ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
+        return new CertificateValidatorConfig(ocspPolicy, EnumSet.of(OK, allowedOcspResults), ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+    }
+
+    public CertificateValidatorConfig withOcspMaxAgeWithoutNextUpdate(Duration ocspMaxAgeWithoutNextUpdate) {
+        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+    }
+
+    public CertificateValidatorConfig withOcspAllowedClockSkew(Duration ocspAllowedClockSkew) {
+        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
     }
 
     CertificateValidatorConfig validateOcspResponseSignatureUsing(OcspSignatureValidator ocspSignatureValidator) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
+        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
     }
 
     CertificateValidatorConfig ignoreCustomSigningCertificatesInOcspResponses() {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, true);
+        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, true, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
     }
 
 }

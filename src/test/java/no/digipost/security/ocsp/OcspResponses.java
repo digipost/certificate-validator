@@ -15,9 +15,25 @@
  */
 package no.digipost.security.ocsp;
 
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
+import org.bouncycastle.cert.ocsp.BasicOCSPRespBuilder;
+import org.bouncycastle.cert.ocsp.CertificateID;
+import org.bouncycastle.cert.ocsp.CertificateStatus;
+import org.bouncycastle.cert.ocsp.OCSPRespBuilder;
+import org.bouncycastle.cert.ocsp.RespID;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.Date;
 
 import static no.digipost.DiggBase.nonNull;
 import static no.digipost.DiggExceptions.asUnchecked;
@@ -56,6 +72,42 @@ public final class OcspResponses {
 
     public static InputStream revoked() {
         return new ByteArrayInputStream(REVOKED);
+    }
+
+    private static final KeyPair UNTRUSTED_SIGNING_KEY = newKeyPair();
+
+    public static KeyPair newKeyPair() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            return generator.generateKeyPair();
+        } catch (Exception e) {
+            throw asUnchecked(e);
+        }
+    }
+
+    public static byte[] create(X509Certificate issuer, BigInteger serialNumber, CertificateStatus status, Instant thisUpdate, Instant nextUpdate) {
+        return create(issuer, serialNumber, status, thisUpdate, nextUpdate, UNTRUSTED_SIGNING_KEY, null);
+    }
+
+    public static byte[] create(X509Certificate issuer, BigInteger serialNumber, CertificateStatus status, Instant thisUpdate, Instant nextUpdate, KeyPair signingKey, X509Certificate signingCertificate) {
+        try {
+            BasicOCSPRespBuilder builder = new BasicOCSPRespBuilder(new RespID(new X500Name("CN=Test OCSP Responder")));
+            if (issuer != null) {
+                CertificateID certificateId = new CertificateID(new Sha1Calculator(), new JcaX509CertificateHolder(issuer), serialNumber);
+                builder.addResponse(certificateId, status, Date.from(thisUpdate), nextUpdate != null ? Date.from(nextUpdate) : null, null);
+            }
+            X509CertificateHolder[] chain = signingCertificate != null ? new X509CertificateHolder[] {new JcaX509CertificateHolder(signingCertificate)} : null;
+            return new OCSPRespBuilder()
+                    .build(OCSPRespBuilder.SUCCESSFUL, builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(signingKey.getPrivate()), chain, Date.from(thisUpdate)))
+                    .getEncoded();
+        } catch (Exception e) {
+            throw asUnchecked(e);
+        }
+    }
+
+    public static byte[] createWithoutAnyCertificateStatus(Instant producedAt) {
+        return create(null, null, null, producedAt, null);
     }
 
     private OcspResponses() {}
