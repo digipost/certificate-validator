@@ -40,6 +40,7 @@ import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -52,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static java.util.Collections.emptyList;
 import static java.util.Collections.emptySet;
 import static java.util.Collections.unmodifiableMap;
 import static java.util.Collections.unmodifiableSet;
@@ -223,9 +225,18 @@ public final class Trust {
      *         {@link ReviewedCertPath#getTrustedCertificateAndIssuer() trusted certificate and its issuer}.
      */
     public ReviewedCertPath resolveCertPath(X509Certificate certificate) {
+        return resolveCertPath(certificate, emptyList());
+    }
+
+    /**
+     * Resolve the certificate path of an X.509 certificate, using the given certificates as
+     * candidates for intermediates when building the path. The candidates are not trusted by
+     * themselves: the path must still end in a trust anchor of this {@code Trust}.
+     */
+    ReviewedCertPath resolveCertPath(X509Certificate certificate, Collection<X509Certificate> candidateIntermediates) {
         try {
             CollectionCertStoreParameters certStoreParams = new CollectionCertStoreParameters(
-                    getTrustAnchorsAndAnyIntermediateCertificatesFor(certificate.getIssuerX500Principal()).collect(toSet()));
+                    concat(getTrustAnchorsAndAnyIntermediateCertificatesFor(certificate.getIssuerX500Principal()), candidateIntermediates.stream()).collect(toSet()));
 
             X509CertSelector certSelector = new X509CertSelector();
             certSelector.setCertificate(certificate);

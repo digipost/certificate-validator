@@ -15,13 +15,18 @@
  */
 package no.digipost.security.cert;
 
+import no.digipost.security.ocsp.OcspHttpClientMockitoHelper;
+import no.digipost.security.ocsp.OcspResponses;
+import no.digipost.security.ocsp.OcspResult;
 import no.digipost.time.ControllableClock;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
+import org.bouncycastle.cert.ocsp.CertificateStatus;
 
 import java.math.BigInteger;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -29,6 +34,7 @@ import java.time.Instant;
 import java.util.Arrays;
 
 import static java.math.BigInteger.valueOf;
+import static java.util.Collections.singletonList;
 import static no.digipost.security.cert.CertStatus.OK;
 import static no.digipost.security.cert.CertStatus.REVOKED;
 import static no.digipost.security.cert.CertStatus.UNDECIDED;
@@ -36,6 +42,7 @@ import static no.digipost.security.cert.CertStatus.UNTRUSTED;
 import static no.digipost.security.cert.CertificateValidatorConfig.MOST_STRICT;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -153,5 +160,60 @@ class CertificateValidatorRevocationPolicyTest {
 
         clock.timePasses(Duration.ofHours(47));
         assertThat(validator.validateCert(leaf), is(UNDECIDED));
+    }
+
+    @Test
+    void intermediatesFromTheCallerAreCandidatesWhenBuildingThePath() {
+        Trust rootOnly = Trust.in(clock, root.certificate);
+        CertificateValidator validator = new CertificateValidator(MOST_STRICT.withRevocationPolicy(CRL_ONLY).withStaticCrls(rootCrl(), intermediateCrl()), rootOnly, brokenHttp);
+
+        assertThat(validator.validateCert(leaf), is(UNTRUSTED));
+        assertThat(validator.validateCert(leaf, singletonList(intermediate.certificate)), is(OK));
+    }
+
+    @Test
+    void intermediatesFromTheCallerMustStillLeadToATrustAnchor() {
+        GeneratedPki.Ca otherRoot = GeneratedPki.selfSignedCa("Other root", validFrom, validTo);
+        GeneratedPki.Ca otherIntermediate = GeneratedPki.issueIntermediateCa(otherRoot, "Other intermediate", validFrom, validTo, 20);
+        X509Certificate otherLeaf = GeneratedPki.issueCertificate(otherIntermediate, "Other leaf", validFrom, validTo, 200);
+
+        assertThat(validator(RevocationPolicy.DISABLED).validateCert(otherLeaf, singletonList(otherIntermediate.certificate)), is(UNTRUSTED));
+    }
+
+    @Test
+    void delegatedOcspResponderIssuedByAnIntermediateFromTheCallerIsTrusted() {
+        Trust rootOnly = Trust.in(clock, root.certificate);
+        GeneratedPki.Ca responder = GeneratedPki.issueOcspResponder(intermediate, "OCSP responder", validFrom, validTo, 50);
+        byte[] response = OcspResponses.create(intermediate.certificate, leafWithOcsp.getSerialNumber(), CertificateStatus.GOOD,
+                clock.instant(), clock.instant().plus(Duration.ofHours(8)), responder.keyPair, responder.certificate);
+        CloseableHttpClient ocspHttp = mock(CloseableHttpClient.class);
+        new OcspHttpClientMockitoHelper(ocspHttp).whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create(OCSP_URL), 200, response));
+        CertificateValidatorConfig config = MOST_STRICT.withRevocationPolicy(RevocationPolicy.MOST_STRICT
+                .withMethods(RevocationMethods.OCSP_ONLY).withCoverage(RevocationCoverage.LEAF_ONLY));
+
+        assertThat(new CertificateValidator(config, rootOnly, ocspHttp).validateCert(leafWithOcsp, singletonList(intermediate.certificate)), is(OK));
+    }
+
+    @Test
+    void aResultIsOnlyReusedForTheSameIntermediatesFromTheCaller() {
+        Trust rootOnly = Trust.in(clock, root.certificate);
+        CertificateValidator validator = new CertificateValidator(MOST_STRICT.withRevocationPolicy(CRL_ONLY).withStaticCrls(rootCrl(), intermediateCrl()), rootOnly, brokenHttp);
+
+        assertThat(validator.validateCert(leaf, singletonList(intermediate.certificate)), is(OK));
+        assertThat(validator.validateCert(leaf), is(UNTRUSTED));
+        assertThat(validator.validateCert(leaf, singletonList(intermediate.certificate)), is(OK));
+    }
+
+    @Test
+    void intermediatesMustNotBeNull() {
+        assertThrows(NullPointerException.class, () -> validator(CRL_ONLY).validateCert(leaf, null));
+    }
+
+    @Test
+    void intermediatesFromTheCallerAreCheckedForRevocation() {
+        Trust rootOnly = Trust.in(clock, root.certificate);
+        CertificateValidator validator = new CertificateValidator(MOST_STRICT.withRevocationPolicy(CRL_ONLY).withStaticCrls(rootCrl(10), intermediateCrl()), rootOnly, brokenHttp);
+
+        assertThat(validator.validateCert(leaf, singletonList(intermediate.certificate)), is(REVOKED));
     }
 }

@@ -23,9 +23,11 @@ import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.CRLDistPoint;
 import org.bouncycastle.asn1.x509.DistributionPoint;
 import org.bouncycastle.asn1.x509.DistributionPointName;
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.jcajce.JcaX509CRLConverter;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -92,7 +94,7 @@ public final class GeneratedPki {
 
     public static Ca selfSignedCa(String commonName, Instant notBefore, Instant notAfter) {
         KeyPair keyPair = newKeyPair();
-        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, true, null, null));
+        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, true, null, null, false));
     }
 
     /**
@@ -100,7 +102,7 @@ public final class GeneratedPki {
      */
     public static Ca selfSignedCaWithoutCrlSign(String commonName, Instant notBefore, Instant notAfter) {
         KeyPair keyPair = newKeyPair();
-        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, false, null, null));
+        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, false, null, null, false));
     }
 
     public static X509Certificate issueCertificate(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber) {
@@ -118,7 +120,7 @@ public final class GeneratedPki {
      * @param ocspUrl the OCSP responder of the certificate, or {@code null} for none
      */
     public static X509Certificate issueCertificate(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber, String crlUrl, String ocspUrl) {
-        return issue(commonName, newKeyPair(), issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), false, true, crlUrl, ocspUrl);
+        return issue(commonName, newKeyPair(), issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), false, true, crlUrl, ocspUrl, false);
     }
 
     public static Ca issueIntermediateCa(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber) {
@@ -130,12 +132,20 @@ public final class GeneratedPki {
      */
     public static Ca issueIntermediateCa(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber, String crlUrl) {
         KeyPair keyPair = newKeyPair();
-        return new Ca(keyPair, issue(commonName, keyPair, issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), true, true, crlUrl, null));
+        return new Ca(keyPair, issue(commonName, keyPair, issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), true, true, crlUrl, null, false));
+    }
+
+    /**
+     * A delegated OCSP responder: a certificate with the OCSP signing extended key usage.
+     */
+    public static Ca issueOcspResponder(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber) {
+        KeyPair keyPair = newKeyPair();
+        return new Ca(keyPair, issue(commonName, keyPair, issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), false, true, null, null, true));
     }
 
     private static X509Certificate issue(
             String subjectCn, KeyPair subjectKeys, String issuerDn, KeyPair issuerKeys,
-            Instant notBefore, Instant notAfter, BigInteger serialNumber, boolean ca, boolean crlSign, String crlUrl, String ocspUrl) {
+            Instant notBefore, Instant notAfter, BigInteger serialNumber, boolean ca, boolean crlSign, String crlUrl, String ocspUrl, boolean ocspSigning) {
         try {
             X500Principal subject = new X500Principal(subjectCn.contains("=") ? subjectCn : "CN=" + subjectCn);
             X500Principal issuer = new X500Principal(issuerDn.contains("=") ? issuerDn : "CN=" + issuerDn);
@@ -147,6 +157,9 @@ public final class GeneratedPki {
                 GeneralNames names = new GeneralNames(new GeneralName(GeneralName.uniformResourceIdentifier, crlUrl));
                 builder.addExtension(Extension.cRLDistributionPoints, false,
                         new CRLDistPoint(new DistributionPoint[] {new DistributionPoint(new DistributionPointName(names), null, null)}));
+            }
+            if (ocspSigning) {
+                builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(KeyPurposeId.id_kp_OCSPSigning));
             }
             if (ocspUrl != null) {
                 builder.addExtension(Extension.authorityInfoAccess, false,

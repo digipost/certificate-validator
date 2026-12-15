@@ -35,15 +35,21 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static java.util.Arrays.asList;
+import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
+import static java.util.Objects.requireNonNull;
 import static java.time.temporal.ChronoUnit.HOURS;
 import static java.time.temporal.ChronoUnit.MINUTES;
 import static no.digipost.security.DigipostSecurity.describe;
@@ -62,7 +68,7 @@ public class CertificateValidator {
 
     private final CertificateValidatorConfig config;
     private final CloseableHttpClient client;
-    private final Map<X509Certificate, ResultWithTime> cache = new HashMap<>();
+    private final Map<CacheKey, ResultWithTime> cache = new HashMap<>();
     private final Trust trust;
     private final Clock clock;
     private final CrlChecker crlChecker;
@@ -88,6 +94,19 @@ public class CertificateValidator {
 
 
     public CertStatus validateCert(Certificate certificate) {
+        return validateCert(certificate, emptyList());
+    }
+
+    /**
+     * Validate a leaf certificate, using the given intermediates as candidates when building
+     * the path. The path must still end in a trust anchor in the {@link Trust}. Useful for TLS
+     * handshakes and signatures with an embedded chain (ASiC-E).
+     *
+     * @param certificate the leaf certificate to validate
+     * @param intermediates candidates for the intermediate certificates between the leaf and a trust anchor
+     */
+    public CertStatus validateCert(Certificate certificate, Collection<X509Certificate> intermediates) {
+        requireNonNull(intermediates, "intermediates");
 
         if (!(certificate instanceof X509Certificate)) {
             LOG.warn("Tried to validate a non-" + X509Certificate.class.getSimpleName() + ": " + certificate.getType() + "(" + certificate.getClass().getName() + ")");
@@ -95,23 +114,28 @@ public class CertificateValidator {
         }
 
         X509Certificate x509Certificate = DigipostSecurity.requireX509(certificate);
+        // The result depends on the path, which depends on the intermediates given, so they are part of the key.
+        CacheKey cacheKey = new CacheKey(x509Certificate, intermediates);
         final ResultWithTime cachedResult;
-        if (cache.containsKey(x509Certificate)) {
-            cachedResult = cache.get(x509Certificate);
+        if (cache.containsKey(cacheKey)) {
+            cachedResult = cache.get(cacheKey);
             if (!cachedResult.isExpiredAt(clock.instant()) || cachedResult.status == REVOKED) {
+                LOG.debug("Cached status {} for {}", cachedResult.status, describe(x509Certificate));
                 return cachedResult.status;
             }
         } else {
             cachedResult = null;
         }
 
-        ReviewedCertPath certPath = trust.resolveCertPath(x509Certificate);
+        ReviewedCertPath certPath = trust.resolveCertPath(x509Certificate, intermediates);
         if (!certPath.isTrusted()) {
+            LOG.debug("No trusted certificate path for {}, with {} candidate intermediates", describe(x509Certificate), intermediates.size());
             return CertStatus.UNTRUSTED;
         }
 
         if (!(config.revocationPolicy instanceof RevocationPolicy.Enabled)) {
-            cache.put(x509Certificate, new ResultWithTime(clock.instant(), OK, Duration.ZERO));
+            LOG.debug("Revocation checking is disabled, {} has a trusted certificate path", describe(x509Certificate));
+            cache.put(cacheKey, new ResultWithTime(clock.instant(), OK, Duration.ZERO));
             return OK;
         }
 
@@ -128,7 +152,8 @@ public class CertificateValidator {
             cachedResult.setUnexpiredFrom(clock.instant());
             return cachedResult.status;
         }
-        cache.put(x509Certificate, new ResultWithTime(clock.instant(), status, policy.staleResultsWindow));
+        LOG.debug("Status {} for {} using {} on {}", status, describe(x509Certificate), policy.methods, policy.coverage);
+        cache.put(cacheKey, new ResultWithTime(clock.instant(), status, policy.staleResultsWindow));
         return status;
     }
 
@@ -169,6 +194,7 @@ public class CertificateValidator {
         boolean hasRevocationInfo = false;
         for (Supplier<Optional<CertStatus>> method : methods) {
             Optional<CertStatus> status = method.get();
+            LOG.debug("Revocation lookup for {}: {}", certificateAndIssuer, status.map(Object::toString).orElse("no information"));
             if (status.isPresent()) {
                 hasRevocationInfo = true;
                 if (status.get() != UNDECIDED) {
@@ -221,7 +247,8 @@ public class CertificateValidator {
                         Optional<X509Certificate> ocspSigningCertificate = findOcspSigningCertificate(basix, config);
                         if (ocspSigningCertificate.isPresent()) {
                             ocspSignatureValidationCertificate = ocspSigningCertificate.get();
-                            if (!trust.resolveCertPath(ocspSignatureValidationCertificate).isTrusted()) {
+                            // the issuer may be an intermediate which only the caller supplied, so offer it as a candidate
+                            if (!trust.resolveCertPath(ocspSignatureValidationCertificate, singletonList(certificateAndIssuer.issuer)).isTrusted()) {
                                 LOG.warn("OCSP signing certificate is not trusted: {}", describe(ocspSignatureValidationCertificate));
                                 return UNDECIDED;
                             }
@@ -310,6 +337,28 @@ public class CertificateValidator {
     }
 
 
+
+    private static final class CacheKey {
+        private final X509Certificate certificate;
+        private final Set<X509Certificate> intermediates;
+
+        CacheKey(X509Certificate certificate, Collection<X509Certificate> intermediates) {
+            this.certificate = certificate;
+            this.intermediates = new HashSet<>(intermediates);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof CacheKey
+                    && certificate.equals(((CacheKey) other).certificate)
+                    && intermediates.equals(((CacheKey) other).intermediates);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(certificate, intermediates);
+        }
+    }
 
     private static class ResultWithTime {
         public final CertStatus status;
