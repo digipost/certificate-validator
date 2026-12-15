@@ -28,13 +28,18 @@ import javax.crypto.Cipher;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.NoSuchAlgorithmException;
 import java.security.Security;
+import java.security.cert.CRL;
+import java.security.cert.CRLException;
 import java.security.cert.CertPath;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.stream.Stream;
@@ -142,6 +147,61 @@ public final class DigipostSecurity {
             return getX509CertificateFactory().generateCertificates(certificatesResource).stream().map(DigipostSecurity::requireX509);
         } catch (CertificateException e) {
             throw new RuntimeException("Unable to generate certificate: " + e.getMessage(), e);
+        }
+    }
+
+
+    /**
+     * Read a certificate revocation list (CRL) from a classpath resource.
+     *
+     * @param resourceName the name of the classpath resource containing the CRL, in PEM or DER format.
+     *
+     * @see CertificateFactory#generateCRL(InputStream)
+     */
+    public static X509CRL readCrl(String resourceName) {
+        try (InputStream crlResource = requireNonNull(DigipostSecurity.class.getClassLoader().getResourceAsStream(resourceName), resourceName + " not found on classpath!")) {
+            return readCrl(crlResource);
+        } catch (IOException e) {
+            throw new DigipostSecurityException("Error reading CRL from " + resourceName, e);
+        }
+    }
+
+
+    /**
+     * Read a certificate revocation list (CRL) from an array of bytes, in PEM or DER format.
+     */
+    public static X509CRL readCrl(byte[] crlBytes) {
+        return readCrl(new ByteArrayInputStream(crlBytes));
+    }
+
+
+    /**
+     * Read a certificate revocation list (CRL) from a file, in PEM or DER format.
+     */
+    public static X509CRL readCrl(Path crlFile) {
+        try (InputStream crlResource = Files.newInputStream(crlFile)) {
+            return readCrl(crlResource);
+        } catch (IOException e) {
+            throw new DigipostSecurityException("Error reading CRL from " + crlFile, e);
+        }
+    }
+
+
+    /**
+     * Read a certificate revocation list (CRL) from a stream, in PEM or DER format.
+     * The stream is not closed.
+     *
+     * @see CertificateFactory#generateCRL(InputStream)
+     */
+    public static X509CRL readCrl(InputStream crlResource) {
+        try {
+            CRL crl = getX509CertificateFactory().generateCRL(crlResource);
+            if (crl instanceof X509CRL) {
+                return (X509CRL) crl;
+            }
+            throw new DigipostSecurityException("Expected a " + X509 + " CRL, but got " + (crl == null ? "nothing" : crl.getType()));
+        } catch (CRLException e) {
+            throw new DigipostSecurityException("Unable to read CRL", e);
         }
     }
 
