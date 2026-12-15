@@ -240,13 +240,17 @@ public final class Trust {
             params.setDate(Date.from(clock.instant()));
             CertPath certpath = CertPathBuilder.getInstance(PKIX).build(params).getCertPath();
             if (certpath.getCertificates().size() > 1) {
-                return new ReviewedCertPath(certpath, this::trusts);
+                // The path from the builder does not contain the trust anchor.
+                List<X509Certificate> certificates = DigipostSecurity.asStream(certpath).collect(toList());
+                Optional<X509Certificate> trustAnchor = CertHelper.findTrustAnchorCert(certificates.get(certificates.size() - 1), getTrustAnchors());
+                return new ReviewedCertPath(certpath, this::trusts, concat(certificates.stream(), trustAnchor.map(Stream::of).orElse(Stream.empty())).collect(toList()));
             } else {
                 // Use alternative method to create certpath. This is used for non-buypass certificates, for example
                 // certificates issues by Digipost's own CA-certificate
                 CertificateFactory cf = DigipostSecurity.getX509CertificateFactory();
                 Optional<X509Certificate> issuer = CertHelper.findTrustAnchorCert(certificate, getTrustAnchors());
-                return new ReviewedCertPath(cf.generateCertPath(concat(Stream.of(certificate), issuer.map(Stream::of).orElse(Stream.empty())).collect(toList())), path -> issuer.isPresent());
+                List<X509Certificate> certificates = concat(Stream.of(certificate), issuer.map(Stream::of).orElse(Stream.empty())).collect(toList());
+                return new ReviewedCertPath(cf.generateCertPath(certificates), path -> issuer.isPresent(), certificates);
             }
 
         } catch (GeneralSecurityException e) {

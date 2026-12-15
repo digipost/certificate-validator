@@ -24,9 +24,9 @@ import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import java.security.cert.X509Certificate;
 
 @FunctionalInterface
-public interface OcspSignatureValidator {
+interface OcspSignatureValidator {
 
-    public static final OcspSignatureValidator DEFAULT = (ocspResponse, issuer) -> {
+    OcspSignatureValidator DEFAULT = (ocspResponse, issuer) -> {
         ContentVerifierProvider contentVerifierProvider;
         try {
             contentVerifierProvider = new JcaContentVerifierProviderBuilder().build(issuer);

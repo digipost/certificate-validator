@@ -22,31 +22,45 @@ import no.digipost.security.InvalidState;
 import java.security.GeneralSecurityException;
 import java.security.cert.CertPath;
 import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
+import static java.util.Collections.emptyList;
 import static java.util.Optional.empty;
+import static java.util.stream.Collectors.toList;
 import static no.digipost.security.DigipostSecurity.asStream;
 
 public final class ReviewedCertPath {
 
     private final Optional<CertPath> path;
     private final Predicate<CertPath> isTrusted;
+    private final List<X509Certificate> certificatesAndTrustAnchor;
 
     public final Optional<GeneralSecurityException> exception;
 
     ReviewedCertPath(CertPath path, Predicate<CertPath> trusted) {
-        this(Optional.of(path), trusted, empty());
+        this(path, trusted, asStream(path).collect(toList()));
+    }
+
+    /**
+     * @param certificatesAndTrustAnchor the certificates of the path, from the leaf and up, followed by the trust anchor
+     *                                   which issued the last of them, if found.
+     */
+    ReviewedCertPath(CertPath path, Predicate<CertPath> trusted, List<X509Certificate> certificatesAndTrustAnchor) {
+        this(Optional.of(path), trusted, empty(), certificatesAndTrustAnchor);
     }
 
     ReviewedCertPath(GeneralSecurityException exception) {
-        this(empty(), p -> false, Optional.of(exception));
+        this(empty(), p -> false, Optional.of(exception), emptyList());
     }
 
-    private ReviewedCertPath(Optional<CertPath> path, Predicate<CertPath> trusted, Optional<GeneralSecurityException> exception) {
+    private ReviewedCertPath(Optional<CertPath> path, Predicate<CertPath> trusted, Optional<GeneralSecurityException> exception, List<X509Certificate> certificatesAndTrustAnchor) {
         this.path = path;
         this.isTrusted = trusted;
         this.exception = exception;
+        this.certificatesAndTrustAnchor = certificatesAndTrustAnchor;
     }
 
 
@@ -71,6 +85,20 @@ public final class ReviewedCertPath {
         X509Certificate issuer = asStream(trustedCertPath).skip(1).findFirst()
                 .orElseThrow(() -> new InvalidState("No issuer found for supposedly trusted certificate", certificate));
         return new TrustedCertificateAndIssuer(certificate, issuer);
+    }
+
+    /**
+     * Every certificate in the trusted path, from the leaf and up, paired with its issuer.
+     * The trust anchor is only present as an issuer.
+     */
+    List<TrustedCertificateAndIssuer> getTrustedCertificatesAndIssuers() {
+        CertPath trustedCertPath = getTrustedPath();
+        if (certificatesAndTrustAnchor.size() < 2) {
+            throw new InvalidState("No issuer found for supposedly trusted certificate", trustedCertPath);
+        }
+        return IntStream.range(0, certificatesAndTrustAnchor.size() - 1)
+                .mapToObj(i -> new TrustedCertificateAndIssuer(certificatesAndTrustAnchor.get(i), certificatesAndTrustAnchor.get(i + 1)))
+                .collect(toList());
     }
 
     @Override

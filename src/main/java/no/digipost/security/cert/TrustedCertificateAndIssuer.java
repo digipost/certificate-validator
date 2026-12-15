@@ -21,7 +21,6 @@ import java.security.cert.X509Certificate;
 import java.util.Optional;
 
 import static no.digipost.security.DigipostSecurity.describe;
-import static no.digipost.security.cert.CertHelper.getOrganizationUnits;
 
 
 /**
@@ -52,10 +51,6 @@ public final class TrustedCertificateAndIssuer {
         this.certificate = trustedCertificate;
         this.issuer = trustedIssuer;
         this.ocspLookupRequest = OcspLookupRequest.tryCreate(trustedCertificate, trustedIssuer);
-    }
-
-    boolean isIssuedByDigipostCA() {
-        return getOrganizationUnits(issuer).anyMatch("Digipost"::equals);
     }
 
     @Override

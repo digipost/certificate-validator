@@ -15,79 +15,78 @@
  */
 package no.digipost.security.cert;
 
-import java.time.Duration;
-import java.util.EnumSet;
-import java.util.Set;
+import java.security.cert.X509CRL;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
 
-import static java.util.Collections.unmodifiableSet;
-import static no.digipost.security.cert.CertStatus.OK;
-import static no.digipost.security.cert.OcspPolicy.ALWAYS_DO_OCSP_LOOKUP;
+import static java.util.Arrays.asList;
+import static java.util.Collections.emptyList;
+import static java.util.Collections.unmodifiableList;
+import static java.util.Objects.requireNonNull;
 
 /**
  * Configuration of a {@link CertificateValidator}. Use {@link #MOST_STRICT} to acquire
  * a configuration instance, and optionally use it to customize into a new configuration.
  */
-public class CertificateValidatorConfig {
+public final class CertificateValidatorConfig {
 
     /**
-     * This is the most strict validator, and the only way to initially acquire an instance of {@link CertificateValidatorConfig}.
+     * The most strict configuration, and the only way to acquire an instance:
+     * {@link RevocationPolicy#MOST_STRICT} and no static CRLs.
      * If required, e.g. for test purposes, you may loosen the strictness by using methods as
-     * {@link #withOcspPolicy(OcspPolicy)} or {@link #allowOcspResults(CertStatus...)}.
+     * {@link #withRevocationPolicy(RevocationPolicy)}.
      */
     public static final CertificateValidatorConfig MOST_STRICT =
-            new CertificateValidatorConfig(ALWAYS_DO_OCSP_LOOKUP, EnumSet.of(OK), OcspSignatureValidator.DEFAULT, false, Duration.ofHours(8), Duration.ofMinutes(5));
+            new CertificateValidatorConfig(RevocationPolicy.MOST_STRICT, emptyList(), OcspSignatureValidator.DEFAULT, false);
 
-    final OcspPolicy ocspPolicy;
-
-    private final Set<CertStatus> allowedOcspResults;
+    final RevocationPolicy revocationPolicy;
+    final List<X509CRL> staticCrls;
 
     final OcspSignatureValidator ocspSignatureValidator;
     final boolean ignoreCustomSigningCertificatesInOcspResponses;
-    final Duration ocspMaxAgeWithoutNextUpdate;
-    final Duration ocspAllowedClockSkew;
-
-    public boolean allowsOcspResult(CertStatus status) {
-        return allowedOcspResults.contains(status);
-    }
 
     private CertificateValidatorConfig(
-            OcspPolicy ocspPolicy,
-            Set<CertStatus> allowedOcspResults,
+            RevocationPolicy revocationPolicy,
+            List<X509CRL> staticCrls,
             OcspSignatureValidator ocspSignatureValidator,
-            boolean ignoreCustomSigningCertificatesInOcspResponses,
-            Duration ocspMaxAgeWithoutNextUpdate,
-            Duration ocspAllowedClockSkew) {
+            boolean ignoreCustomSigningCertificatesInOcspResponses) {
 
-        this.ocspPolicy = ocspPolicy;
-        this.allowedOcspResults = unmodifiableSet(allowedOcspResults);
+        this.revocationPolicy = requireNonNull(revocationPolicy, "revocationPolicy");
+        this.staticCrls = staticCrls;
         this.ocspSignatureValidator = ocspSignatureValidator;
         this.ignoreCustomSigningCertificatesInOcspResponses = ignoreCustomSigningCertificatesInOcspResponses;
-        this.ocspMaxAgeWithoutNextUpdate = ocspMaxAgeWithoutNextUpdate;
-        this.ocspAllowedClockSkew = ocspAllowedClockSkew;
     }
 
-    public CertificateValidatorConfig withOcspPolicy(OcspPolicy ocspPolicy) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+    /**
+     * The revocation policy to use. Takes both {@link RevocationPolicy#DISABLED} and
+     * an {@link RevocationPolicy.Enabled} policy.
+     */
+    public CertificateValidatorConfig withRevocationPolicy(RevocationPolicy revocationPolicy) {
+        return new CertificateValidatorConfig(revocationPolicy, staticCrls, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
     }
 
-    public CertificateValidatorConfig allowOcspResults(CertStatus ... allowedOcspResults) {
-        return new CertificateValidatorConfig(ocspPolicy, EnumSet.of(OK, allowedOcspResults), ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+    /**
+     * CRLs supplied by the caller. They are read once and consulted before the CRL distribution
+     * points in the certificate. A new CRL requires a new configuration.
+     */
+    public CertificateValidatorConfig withStaticCrls(X509CRL ... crls) {
+        return withStaticCrls(asList(crls));
     }
 
-    public CertificateValidatorConfig withOcspMaxAgeWithoutNextUpdate(Duration ocspMaxAgeWithoutNextUpdate) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
-    }
-
-    public CertificateValidatorConfig withOcspAllowedClockSkew(Duration ocspAllowedClockSkew) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+    /**
+     * @see #withStaticCrls(X509CRL...)
+     */
+    public CertificateValidatorConfig withStaticCrls(Collection<X509CRL> crls) {
+        return new CertificateValidatorConfig(revocationPolicy, unmodifiableList(new ArrayList<>(crls)), ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
     }
 
     CertificateValidatorConfig validateOcspResponseSignatureUsing(OcspSignatureValidator ocspSignatureValidator) {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+        return new CertificateValidatorConfig(revocationPolicy, staticCrls, ocspSignatureValidator, ignoreCustomSigningCertificatesInOcspResponses);
     }
 
     CertificateValidatorConfig ignoreCustomSigningCertificatesInOcspResponses() {
-        return new CertificateValidatorConfig(ocspPolicy, allowedOcspResults, ocspSignatureValidator, true, ocspMaxAgeWithoutNextUpdate, ocspAllowedClockSkew);
+        return new CertificateValidatorConfig(revocationPolicy, staticCrls, ocspSignatureValidator, true);
     }
 
 }

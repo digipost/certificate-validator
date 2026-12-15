@@ -30,7 +30,6 @@ import static no.digipost.DiggExceptions.applyUnchecked;
 import static no.digipost.security.cert.CertStatus.OK;
 import static no.digipost.security.cert.CertStatus.UNDECIDED;
 import static no.digipost.security.cert.CertStatus.UNTRUSTED;
-import static no.digipost.security.cert.OcspPolicy.NEVER_DO_OCSP_LOOKUP;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
@@ -62,7 +61,7 @@ class RealOCSPCertificateValidatorTest {
     @Test
     void godtar_nytt_commfides_test_sertifikat() {
         CertificateValidator validatorQaEnv = new CertificateValidator(
-                CertificateValidatorConfig.MOST_STRICT.withOcspPolicy(NEVER_DO_OCSP_LOOKUP),
+                CertificateValidatorConfig.MOST_STRICT.withRevocationPolicy(RevocationPolicy.DISABLED),
                 new TrustFactory(clock).seid1.buypassAndCommfidesTestEnterpriseCertificates(),
                 HttpClient.create());
 

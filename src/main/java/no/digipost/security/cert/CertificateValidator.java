@@ -32,20 +32,24 @@ import java.security.GeneralSecurityException;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
+import static java.util.Arrays.asList;
+import static java.util.Collections.singletonList;
 import static java.time.temporal.ChronoUnit.HOURS;
 import static java.time.temporal.ChronoUnit.MINUTES;
 import static no.digipost.security.DigipostSecurity.describe;
 import static no.digipost.security.cert.CertStatus.OK;
 import static no.digipost.security.cert.CertStatus.REVOKED;
 import static no.digipost.security.cert.CertStatus.UNDECIDED;
-import static no.digipost.security.cert.OcspPolicy.NEVER_DO_OCSP_LOOKUP;
 import static no.digipost.security.cert.RevocationReason.resolve;
 import static no.digipost.security.cert.RevocationReason.unspecified;
 import static org.bouncycastle.cert.ocsp.CertificateStatus.GOOD;
@@ -61,6 +65,7 @@ public class CertificateValidator {
     private final Map<X509Certificate, ResultWithTime> cache = new HashMap<>();
     private final Trust trust;
     private final Clock clock;
+    private final CrlChecker crlChecker;
 
 
 
@@ -78,14 +83,11 @@ public class CertificateValidator {
         this.trust = trust;
         this.client = httpClient;
         this.clock = trust.clock;
+        this.crlChecker = new CrlChecker(config.staticCrls, httpClient, clock);
     }
 
 
     public CertStatus validateCert(Certificate certificate) {
-        return validateCert(certificate, config);
-    }
-
-    private CertStatus validateCert(Certificate certificate, CertificateValidatorConfig config) {
 
         if (!(certificate instanceof X509Certificate)) {
             LOG.warn("Tried to validate a non-" + X509Certificate.class.getSimpleName() + ": " + certificate.getType() + "(" + certificate.getClass().getName() + ")");
@@ -108,33 +110,88 @@ public class CertificateValidator {
             return CertStatus.UNTRUSTED;
         }
 
-        TrustedCertificateAndIssuer trustedCertificateAndIssuer = certPath.getTrustedCertificateAndIssuer();
-        if (config.ocspPolicy.decideFor(trustedCertificateAndIssuer) == OcspDecision.LOOKUP_OCSP) {
-            CertStatus ocspStatus = ocspLookup(trustedCertificateAndIssuer, config);
-            if (ocspStatus != OK && config.allowsOcspResult(ocspStatus)) {
-                LOG.info("Status {} for certificate {} is configured as {}", ocspStatus, describe(certificate), OK);
-                ocspStatus = OK;
-            }
-            if (ocspStatus == UNDECIDED) {
-                if (cachedResult != null && cachedResult.isValidAsStaleValueForFailedResolvingOfNewValue(clock.instant())) {
-                    if (cachedResult.shouldLogIfUsedAsStaleValue(clock.instant())) {
-                        LOG.error("OCSP older than 2 hours: {}", describe(x509Certificate));
-                    }
-                    cachedResult.setUnexpiredFrom(clock.instant());
-                    return cachedResult.status;
-                }
-            }
-            cache.put(x509Certificate, new ResultWithTime(clock.instant(), ocspStatus));
-            return ocspStatus;
-        } else {
-            cache.put(x509Certificate, new ResultWithTime(clock.instant(), OK));
+        if (!(config.revocationPolicy instanceof RevocationPolicy.Enabled)) {
+            cache.put(x509Certificate, new ResultWithTime(clock.instant(), OK, Duration.ZERO));
             return OK;
         }
+
+        RevocationPolicy.Enabled policy = (RevocationPolicy.Enabled) config.revocationPolicy;
+        CertStatus status = checkRevocation(certPath, policy);
+        if (status == UNDECIDED && policy.acceptUndecided) {
+            LOG.info("Status {} for certificate {} is configured as {}", status, describe(certificate), OK);
+            status = OK;
+        }
+        if (status == UNDECIDED && cachedResult != null && cachedResult.isValidAsStaleValueForFailedResolvingOfNewValue(clock.instant())) {
+            if (cachedResult.shouldLogIfUsedAsStaleValue(clock.instant())) {
+                LOG.error("Revocation status older than 2 hours: {}", describe(x509Certificate));
+            }
+            cachedResult.setUnexpiredFrom(clock.instant());
+            return cachedResult.status;
+        }
+        cache.put(x509Certificate, new ResultWithTime(clock.instant(), status, policy.staleResultsWindow));
+        return status;
     }
 
-    private CertStatus ocspLookup(TrustedCertificateAndIssuer certificateAndIssuer, CertificateValidatorConfig config) {
+    /**
+     * The worst status of the certificates covered by the policy wins: any {@code REVOKED}
+     * gives {@code REVOKED}, otherwise any {@code UNDECIDED} gives {@code UNDECIDED}.
+     */
+    private CertStatus checkRevocation(ReviewedCertPath certPath, RevocationPolicy.Enabled policy) {
+        List<TrustedCertificateAndIssuer> certificatesAndIssuers = certPath.getTrustedCertificatesAndIssuers();
+        if (policy.coverage == RevocationCoverage.LEAF_ONLY) {
+            certificatesAndIssuers = certificatesAndIssuers.subList(0, 1);
+        }
+        CertStatus result = OK;
+        for (TrustedCertificateAndIssuer certificateAndIssuer : certificatesAndIssuers) {
+            CertStatus status = checkRevocation(certificateAndIssuer, policy);
+            if (status == REVOKED) {
+                return REVOKED;
+            } else if (status == UNDECIDED) {
+                result = UNDECIDED;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Uses the revocation methods in order, until one of them gives {@code OK} or {@code REVOKED}.
+     */
+    private CertStatus checkRevocation(TrustedCertificateAndIssuer certificateAndIssuer, RevocationPolicy.Enabled policy) {
+        Supplier<Optional<CertStatus>> ocsp = () -> ocspLookup(certificateAndIssuer, policy);
+        Supplier<Optional<CertStatus>> crl = () -> crlChecker.check(certificateAndIssuer, policy);
+        List<Supplier<Optional<CertStatus>>> methods;
+        switch (policy.methods) {
+            case OCSP_THEN_CRL: methods = asList(ocsp, crl); break;
+            case CRL_THEN_OCSP: methods = asList(crl, ocsp); break;
+            case OCSP_ONLY: methods = singletonList(ocsp); break;
+            default: methods = singletonList(crl);
+        }
+        boolean hasRevocationInfo = false;
+        for (Supplier<Optional<CertStatus>> method : methods) {
+            Optional<CertStatus> status = method.get();
+            if (status.isPresent()) {
+                hasRevocationInfo = true;
+                if (status.get() != UNDECIDED) {
+                    return status.get();
+                }
+            }
+        }
+        if (!hasRevocationInfo && policy.acceptMissingRevocationInfo) {
+            LOG.info("No revocation information usable by {} for {}, which is configured as {}", policy.methods, certificateAndIssuer, OK);
+            return OK;
+        }
+        return UNDECIDED;
+    }
+
+    /**
+     * @return the status according to OCSP, or {@link Optional#empty()} if OCSP can not be used for the certificate.
+     */
+    private Optional<CertStatus> ocspLookup(TrustedCertificateAndIssuer certificateAndIssuer, RevocationPolicy.Enabled policy) {
         Optional<OcspLookup> ocspLookup = certificateAndIssuer.ocspLookupRequest.map(OcspLookup::new);
-        return ocspLookup
+        if (!ocspLookup.isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(ocspLookup
                 .flatMap(lookup -> {
                     try {
                         return Optional.of(lookup.executeUsing(client));
@@ -164,10 +221,9 @@ public class CertificateValidator {
                         Optional<X509Certificate> ocspSigningCertificate = findOcspSigningCertificate(basix, config);
                         if (ocspSigningCertificate.isPresent()) {
                             ocspSignatureValidationCertificate = ocspSigningCertificate.get();
-                            CertStatus certStatus = validateCert(ocspSignatureValidationCertificate, config.withOcspPolicy(NEVER_DO_OCSP_LOOKUP));
-                            if (certStatus != OK) {
-                                LOG.warn("OCSP signing certificate is '{}': {}", certStatus, describe(ocspSignatureValidationCertificate));
-                                return certStatus;
+                            if (!trust.resolveCertPath(ocspSignatureValidationCertificate).isTrusted()) {
+                                LOG.warn("OCSP signing certificate is not trusted: {}", describe(ocspSignatureValidationCertificate));
+                                return UNDECIDED;
                             }
                             if (!isIssuedBy(ocspSignatureValidationCertificate, certificateAndIssuer.issuer)) {
                                 return UNDECIDED;
@@ -189,7 +245,7 @@ public class CertificateValidator {
                                 continue;
                             }
                             foundRequestedCertificate = true;
-                            if (!(cresp.getCertStatus() instanceof RevokedStatus) && !isCurrent(cresp, now, config)) {
+                            if (!(cresp.getCertStatus() instanceof RevokedStatus) && !isCurrent(cresp, now, policy)) {
                                 return UNDECIDED;
                             }
                             if (cresp.getCertStatus() != GOOD) {
@@ -213,8 +269,7 @@ public class CertificateValidator {
                         throw new DigipostSecurityException(e);
                     }
                 })
-                .orElse(UNDECIDED);
-
+                .orElse(UNDECIDED));
     }
 
     private static Optional<X509Certificate> findOcspSigningCertificate(BasicOCSPResp basix, CertificateValidatorConfig config) {
@@ -238,10 +293,8 @@ public class CertificateValidator {
                 && Arrays.equals(requested.getIssuerKeyHash(), responded.getIssuerKeyHash());
     }
 
-    private static boolean isCurrent(SingleResp response, Instant now, CertificateValidatorConfig config) {
-        Instant thisUpdate = response.getThisUpdate().toInstant();
-        Instant nextUpdate = Optional.ofNullable(response.getNextUpdate()).map(Date::toInstant).orElse(thisUpdate.plus(config.ocspMaxAgeWithoutNextUpdate));
-        return !thisUpdate.isAfter(now.plus(config.ocspAllowedClockSkew)) && now.isBefore(nextUpdate.plus(config.ocspAllowedClockSkew));
+    private static boolean isCurrent(SingleResp response, Instant now, RevocationPolicy.Enabled policy) {
+        return policy.isCurrent(response.getThisUpdate().toInstant(), Optional.ofNullable(response.getNextUpdate()).map(Date::toInstant).orElse(null), now);
     }
 
     private static boolean isIssuedBy(X509Certificate certificate, X509Certificate issuer) {
@@ -265,7 +318,7 @@ public class CertificateValidator {
         private final Instant warnAfter;
         private Instant expires;
 
-        public ResultWithTime(final Instant validated, final CertStatus status) {
+        public ResultWithTime(final Instant validated, final CertStatus status, final Duration staleResultsWindow) {
             this.status = status;
             if (status == UNDECIDED) {
                 expires = validated.plus(1, MINUTES);
@@ -273,7 +326,7 @@ public class CertificateValidator {
                 warnAfter = expires;
             } else {
                 expires = validated.plus(5, MINUTES);
-                reallyExpires = validated.plus(48, HOURS);
+                reallyExpires = validated.plus(staleResultsWindow);
                 warnAfter = validated.plus(2, HOURS);
             }
         }

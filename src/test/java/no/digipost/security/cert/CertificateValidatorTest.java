@@ -78,7 +78,6 @@ import static no.digipost.security.cert.CertificatesForTesting.digipostTestRotse
 import static no.digipost.security.cert.CertificatesForTesting.digipostUtstedtTestsertifikat;
 import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetsTestsertifikat;
 import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetssertifikat;
-import static no.digipost.security.cert.OcspPolicy.ALWAYS_DO_OCSP_LOOKUP_EXCEPT_DIGIPOST_ISSUED;
 import static org.bouncycastle.cert.ocsp.CertificateStatus.GOOD;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -89,6 +88,18 @@ import static org.quicktheories.generators.SourceDSL.integers;
 
 @ExtendWith(MockitoExtension.class)
 class CertificateValidatorTest {
+
+    /**
+     * The behaviour of the validator before {@link RevocationPolicy}: OCSP lookup for the leaf certificate only,
+     * and reuse of earlier OK results for 48 hours.
+     */
+    private static final RevocationPolicy.Enabled OCSP_FOR_LEAF = RevocationPolicy.MOST_STRICT
+            .withMethods(RevocationMethods.OCSP_ONLY)
+            .withCoverage(RevocationCoverage.LEAF_ONLY)
+            .acceptStaleResultsFor(Duration.ofHours(48));
+
+    private static final CertificateValidatorConfig STRICT = MOST_STRICT.withRevocationPolicy(OCSP_FOR_LEAF);
+    private static final CertificateValidatorConfig SOFT_FAIL = MOST_STRICT.withRevocationPolicy(OCSP_FOR_LEAF.acceptUndecided());
 
     private CertificateValidator prodValidator;
     private CertificateValidator qaValidator;
@@ -108,10 +119,10 @@ class CertificateValidatorTest {
 
     @BeforeEach
     void stubHttpClientAndInitCertificateValidator() throws Exception {
-        prodValidator = new CertificateValidator(MOST_STRICT
+        prodValidator = new CertificateValidator(STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient);
-        qaValidator = new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED)
+        qaValidator = new CertificateValidator(SOFT_FAIL
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), qaTrust, ocsp.httpClient);
     }
@@ -197,7 +208,7 @@ class CertificateValidatorTest {
     void revokedCertificate() {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), revoked())));
 
-        assertThat(new CertificateValidator(MOST_STRICT
+        assertThat(new CertificateValidator(STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(REVOKED));
@@ -207,7 +218,7 @@ class CertificateValidatorTest {
     void cachesRevokedStatusForever() {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), revoked())));
 
-        CertificateValidator validator = new CertificateValidator(MOST_STRICT
+        CertificateValidator validator = new CertificateValidator(STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true),
                 prodTrust, ocsp.httpClient);
@@ -230,11 +241,11 @@ class CertificateValidatorTest {
     void unknownCertificateFromOcspIsUndecidedInProductionAndOkForQA() {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), new UnknownStatus())));
 
-        assertThat(new CertificateValidator(MOST_STRICT
+        assertThat(new CertificateValidator(STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
-        assertThat(new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED)
+        assertThat(new CertificateValidator(SOFT_FAIL
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), qaTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(OK));
@@ -244,10 +255,10 @@ class CertificateValidatorTest {
     void malformedResponseFromOcspResponerIsUndecidedInProductionAndOkForQA() {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, new byte[0]));
 
-        assertThat(new CertificateValidator(MOST_STRICT
+        assertThat(new CertificateValidator(STRICT
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
-        assertThat(new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED)
+        assertThat(new CertificateValidator(SOFT_FAIL
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), qaTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(OK));
 
@@ -257,11 +268,11 @@ class CertificateValidatorTest {
     void signatureVerificationFailureIsUndecidedInProductionAndOkForQA() throws Exception {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD)));
 
-        assertThat(new CertificateValidator(MOST_STRICT
+        assertThat(new CertificateValidator(STRICT
                 .validateOcspResponseSignatureUsing((resp, cert) -> false),
                 prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
-        assertThat(new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED)
+        assertThat(new CertificateValidator(SOFT_FAIL
                 .validateOcspResponseSignatureUsing((resp, cert) -> false),
                 qaTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(OK));
@@ -271,8 +282,8 @@ class CertificateValidatorTest {
     void failingOcspHttpRequestResultsInUndecided() {
         CloseableHttpClient brokenHttp = mock(CloseableHttpClient.class, (Answer<?>) (v -> {throw new SocketTimeoutException("timed out");}));
 
-        assertThat(new CertificateValidator(prodTrust, brokenHttp).validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
-        assertThat(new CertificateValidator(MOST_STRICT.allowOcspResults(UNDECIDED), qaTrust, brokenHttp).validateCert(digipostVirksomhetssertifikat()), is(OK));
+        assertThat(new CertificateValidator(STRICT, prodTrust, brokenHttp).validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
+        assertThat(new CertificateValidator(SOFT_FAIL, qaTrust, brokenHttp).validateCert(digipostVirksomhetssertifikat()), is(OK));
     }
 
 
@@ -300,7 +311,7 @@ class CertificateValidatorTest {
         Trust trust = Trust.merge(qaTrust, Trust.in(clock, digipostTestRotsertifikat()));
 
         CertificateValidator skipOcspForDigipostCert = new CertificateValidator(
-                MOST_STRICT.withOcspPolicy(ALWAYS_DO_OCSP_LOOKUP_EXCEPT_DIGIPOST_ISSUED),
+                MOST_STRICT.withRevocationPolicy(OCSP_FOR_LEAF.acceptMissingRevocationInfo()),
                 trust, ocsp.httpClient);
 
         X509Certificate digipostCertWithoutOcspResponderUrl = digipostUtstedtTestsertifikat();
@@ -309,7 +320,7 @@ class CertificateValidatorTest {
         ocsp.verifyNeverAnyRequests();
 
         CertificateValidator alwaysOcspValidator = new CertificateValidator(
-                MOST_STRICT.ignoreCustomSigningCertificatesInOcspResponses().validateOcspResponseSignatureUsing((ocspResponse, issuer) -> true),
+                STRICT.ignoreCustomSigningCertificatesInOcspResponses().validateOcspResponseSignatureUsing((ocspResponse, issuer) -> true),
                 trust, ocsp.httpClient);
 
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetsTestsertifikat(), revoked())));
@@ -326,7 +337,7 @@ class CertificateValidatorTest {
     void validateBuypassSeid2Cert() throws IOException {
         ControllableClock clockForValidSeid2Certs = ControllableClock.freezedAt(Instant.parse("2021-08-10T15:00:00Z"));
         Trust qaTrustForValidSeid2Certs = new TrustFactory(clockForValidSeid2Certs).seid2.buypassTestEnterpriseCertificates();
-        CertificateValidator validator = new CertificateValidator(MOST_STRICT, qaTrustForValidSeid2Certs, ocsp.httpClient);
+        CertificateValidator validator = new CertificateValidator(STRICT, qaTrustForValidSeid2Certs, ocsp.httpClient);
 
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, OcspResponses.OK_SEID2_BUYPASS));
 
@@ -374,7 +385,7 @@ class CertificateValidatorTest {
                 new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(9)), null)));
 
         assertThat(prodValidator.validateCert(digipostVirksomhetssertifikat()), is(OK));
-        assertThat(new CertificateValidator(MOST_STRICT
+        assertThat(new CertificateValidator(STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(UNDECIDED));
@@ -386,13 +397,13 @@ class CertificateValidatorTest {
         ocsp.whenExecutingOcspLookupRequest().thenReturn(
                 new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.minus(Duration.ofHours(9)), null)),
                 new OcspResult(URI.create("ocsp.ca.com"), 200, ocspResponseFor(digipostVirksomhetssertifikat(), GOOD, now.plus(Duration.ofMinutes(9)), null)));
-        CertificateValidatorConfig config = MOST_STRICT
+        CertificateValidatorConfig config = STRICT
                 .ignoreCustomSigningCertificatesInOcspResponses()
                 .validateOcspResponseSignatureUsing((resp, cert) -> true);
 
-        assertThat(new CertificateValidator(config.withOcspMaxAgeWithoutNextUpdate(Duration.ofHours(10)), prodTrust, ocsp.httpClient)
+        assertThat(new CertificateValidator(config.withRevocationPolicy(OCSP_FOR_LEAF.withMaxAgeWithoutNextUpdate(Duration.ofHours(10))), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(OK));
-        assertThat(new CertificateValidator(config.withOcspAllowedClockSkew(Duration.ofMinutes(10)), prodTrust, ocsp.httpClient)
+        assertThat(new CertificateValidator(config.withRevocationPolicy(OCSP_FOR_LEAF.withAllowedClockSkew(Duration.ofMinutes(10))), prodTrust, ocsp.httpClient)
                 .validateCert(digipostVirksomhetssertifikat()), is(OK));
     }
 
@@ -416,7 +427,7 @@ class CertificateValidatorTest {
         byte[] response = OcspResponses.create(issuerOf(certificate), certificate.getSerialNumber(), GOOD, clock.instant(), clock.instant().plus(Duration.ofHours(8)), ocspSignerKey, ocspSigner);
         ocsp.whenExecutingOcspLookupRequest().thenReturn(new OcspResult(URI.create("ocsp.ca.com"), 200, response));
 
-        assertThat(new CertificateValidator(MOST_STRICT, trust, ocsp.httpClient).validateCert(certificate), is(UNDECIDED));
+        assertThat(new CertificateValidator(STRICT, trust, ocsp.httpClient).validateCert(certificate), is(UNDECIDED));
     }
 
     private X509Certificate issuerOf(X509Certificate certificate) {
