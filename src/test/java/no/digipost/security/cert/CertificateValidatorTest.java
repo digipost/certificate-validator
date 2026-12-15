@@ -76,8 +76,6 @@ import static no.digipost.security.cert.CertificatesForTesting.BUYPASS_SEID_2_CE
 import static no.digipost.security.cert.CertificatesForTesting.BUYPASS_SEID_2_E_SEAL_CERT;
 import static no.digipost.security.cert.CertificatesForTesting.digipostTestRotsertifikat;
 import static no.digipost.security.cert.CertificatesForTesting.digipostUtstedtTestsertifikat;
-import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetsTestsertifikat;
-import static no.digipost.security.cert.CertificatesForTesting.digipostVirksomhetssertifikat;
 import static org.bouncycastle.cert.ocsp.CertificateStatus.GOOD;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -106,10 +104,26 @@ class CertificateValidatorTest {
 
     private final ControllableClock clock = ControllableClock.freezedAt(LocalDateTime.of(2020, 2, 24, 12, 5));
     private final TrustFactory trustFactory = new TrustFactory(clock);
-    private final Trust prodTrust = trustFactory.seid1.buypassAndCommfidesEnterpriseCertificates();
-    private final Trust qaTrust = Trust.merge(prodTrust, Trust.merge(
-            trustFactory.seid1.buypassAndCommfidesTestEnterpriseCertificates(),
-            trustFactory.seid2.buypassTestEnterpriseCertificates()));
+
+    private final Instant validFrom = clock.instant().minus(Duration.ofDays(3650));
+    private final Instant validTo = clock.instant().plus(Duration.ofDays(3650));
+    private final GeneratedPki.Ca prodRoot = GeneratedPki.selfSignedCa("Prod Root CA", validFrom, validTo);
+    private final GeneratedPki.Ca prodCa = GeneratedPki.issueIntermediateCa(prodRoot, "Prod CA", validFrom, validTo, 2);
+    private final GeneratedPki.Ca qaRoot = GeneratedPki.selfSignedCa("QA Root CA", validFrom, validTo);
+    private final GeneratedPki.Ca qaCa = GeneratedPki.issueIntermediateCa(qaRoot, "QA CA", validFrom, validTo, 2);
+    private final X509Certificate prodCertificate = GeneratedPki.issueCertificate(prodCa, "Prod certificate", validFrom, validTo, 1000, null, "http://ocsp.example.com");
+    private final X509Certificate qaCertificate = GeneratedPki.issueCertificate(qaCa, "QA certificate", validFrom, validTo, 2000, null, "http://ocsp.example.com");
+
+    private final Trust prodTrust = Trust.in(clock, prodRoot.certificate, prodCa.certificate);
+    private final Trust qaTrust = Trust.merge(prodTrust, Trust.in(clock, qaRoot.certificate, qaCa.certificate));
+
+    private X509Certificate digipostVirksomhetssertifikat() {
+        return prodCertificate;
+    }
+
+    private X509Certificate digipostVirksomhetsTestsertifikat() {
+        return qaCertificate;
+    }
 
     private final OcspHttpClientMockitoHelper ocsp;
 

@@ -74,26 +74,6 @@ public final class ProdEnvCertificates {
 
 
     /**
-     * Buypass Root CA (SEID generation 1)
-     *
-     * <p>CN=Buypass Class 3 Root CA, O=Buypass AS-983163327, C=NO
-     * <p>valid 2010-10-26 to 2040-10-26
-     */
-    public static X509Certificate buypassClass3RootCa() {
-        return BuypassClass3RootCa.cert;
-    }
-
-    /**
-     * Buypass certificate issuer CA (SEID generation 1)
-     *
-     * <p>CN=Buypass Class 3 CA 3, O=Buypass AS-983163327, C=NO
-     * <p>valid 2012-09-25 to 2032-09-25
-     */
-    public static X509Certificate buypassClass3Ca3() {
-        return BuypassClass3Ca3.cert;
-    }
-
-    /**
      * Commfides G3 Root CA (SEID generation 2)
      *
      * <p>CN=Commfides Root CA - G3, OID.2.5.4.97=NTRNO-988312495, O=Commfides Norge AS, C=NO
@@ -111,26 +91,6 @@ public final class ProdEnvCertificates {
      */
     public static X509Certificate commfidesG3LegalPersonCa() {
         return CommfidesG3LegalPersonCa.cert;
-    }
-
-    /**
-     * Commfides Root CA (SEID generaation 1)
-     *
-     * <p>C=NO, O=Commfides Norge AS - 988 312 495, OU=Commfides Trust Environment (c) 2011 Commfides Norge AS, CN=CPN RootCA SHA256 Class 3
-     * <p>valid 2011-02-28 to 2025-01-01
-     */
-    public static X509Certificate commfidesRootCa() {
-        return CommfidesRootCa.cert;
-    }
-
-    /**
-     * Commfides certificate issuer CA (SEID generation 1)
-     *
-     * <p>C=NO, O=Commfides Norge AS - 988 312 495, OU=Commfides Trust Environment (c) 2011 Commfides Norge AS, CN=CPN Enterprise SHA256 CLASS 3
-     * <p>valid 2011-02-28 to 2024-12-31
-     */
-    public static X509Certificate commfidesCa() {
-        return CommfidesCa.cert;
     }
 
     /**
@@ -156,14 +116,6 @@ public final class ProdEnvCertificates {
 
     // X509Certificate singletons
 
-    private static final class BuypassClass3RootCa {
-        static final X509Certificate cert = readCertificate("BPClass3RootCA.cer");
-    }
-
-    private static final class BuypassClass3Ca3 {
-        static final X509Certificate cert = readCertificate("BPClass3CA3.cer");
-    }
-
     private static final class BuypassClass3RootCaG2ST {
         static final X509Certificate cert = readCertificate("BPCl3RootCaG2ST.cer");
     }
@@ -187,14 +139,6 @@ public final class ProdEnvCertificates {
 
     private static final class CommfidesG3LegalPersonCa {
         static final X509Certificate cert = readCertificate("CommfidesLegalPersonCA-G3.cer");
-    }
-
-    private static final class CommfidesRootCa {
-        static final X509Certificate cert = readCertificate("commfides_root_ca.cer");
-    }
-
-    private static final class CommfidesCa {
-        static final X509Certificate cert = readCertificate("commfides_ca.cer");
     }
 
 

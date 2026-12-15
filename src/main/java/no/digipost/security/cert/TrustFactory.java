@@ -17,38 +17,24 @@ package no.digipost.security.cert;
 
 import java.time.Clock;
 
-import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3Ca3;
 import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3CaG2HardToken;
 import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3CaG2SoftToken;
-import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3RootCa;
 import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3RootCaG2HardToken;
 import static no.digipost.security.cert.ProdEnvCertificates.buypassClass3RootCaG2SoftToken;
-import static no.digipost.security.cert.ProdEnvCertificates.commfidesCa;
 import static no.digipost.security.cert.ProdEnvCertificates.commfidesG3LegalPersonCa;
 import static no.digipost.security.cert.ProdEnvCertificates.commfidesG3RootCa;
-import static no.digipost.security.cert.ProdEnvCertificates.commfidesRootCa;
 import static no.digipost.security.cert.ProdEnvCertificates.digipostApiRootCa;
 import static no.digipost.security.cert.ProdEnvCertificates.digipostRootCa;
-import static no.digipost.security.cert.TestEnvCertificates.buypassClass3Test4Ca3;
-import static no.digipost.security.cert.TestEnvCertificates.buypassClass3Test4RootCa;
 import static no.digipost.security.cert.TestEnvCertificates.buypassClass3TestCaG2HardToken;
 import static no.digipost.security.cert.TestEnvCertificates.buypassClass3TestCaG2SoftToken;
 import static no.digipost.security.cert.TestEnvCertificates.buypassClass3TestRootCaG2HardToken;
 import static no.digipost.security.cert.TestEnvCertificates.buypassClass3TestRootCaG2SoftToken;
 import static no.digipost.security.cert.TestEnvCertificates.commfidesG3LegalPersonTestCa;
 import static no.digipost.security.cert.TestEnvCertificates.commfidesG3TestRootCa;
-import static no.digipost.security.cert.TestEnvCertificates.commfidesTestCa;
-import static no.digipost.security.cert.TestEnvCertificates.commfidesTestRootCa;
 import static no.digipost.security.cert.TestEnvCertificates.digipostApiTestRootCa;
 import static no.digipost.security.cert.TestEnvCertificates.digipostTestRootCa;
 
 public final class TrustFactory {
-
-    /**
-     * SEID 1.0 is a Norwegian standard for certificates, which is
-     * currently being phased out, and to be replaced by {@link Seid2 SEID 2.0}.
-     */
-    public final Seid1 seid1;
 
     /**
      * SEID 2.0 is the Norwegian standard for certificates aligning with the
@@ -64,7 +50,6 @@ public final class TrustFactory {
     private final Clock clock;
 
     public TrustFactory(Clock clock) {
-        this.seid1 = new Seid1();
         this.seid2 = new Seid2();
         this.digipost = new Digipost();
         this.clock = clock;
@@ -102,37 +87,6 @@ public final class TrustFactory {
         }
 
         private Seid2() {
-        }
-    }
-
-
-    public final class Seid1 {
-
-        public Trust buypassAndCommfidesEnterpriseCertificates() {
-            return Trust.merge(buypassEnterpriseCertificates(), commfidesEnterpriseCertificates());
-        }
-
-        public Trust buypassAndCommfidesTestEnterpriseCertificates() {
-            return Trust.merge(buypassTestEnterpriseCertificates(), commfidesTestEnterpriseCertificates());
-        }
-
-        public Trust buypassEnterpriseCertificates() {
-            return Trust.in(clock, buypassClass3RootCa(), buypassClass3Ca3());
-        }
-
-        public Trust buypassTestEnterpriseCertificates() {
-            return Trust.in(clock, buypassClass3Test4RootCa(), buypassClass3Test4Ca3());
-        }
-
-        public Trust commfidesEnterpriseCertificates() {
-            return Trust.in(clock, commfidesRootCa(), commfidesCa());
-        }
-
-        public Trust commfidesTestEnterpriseCertificates() {
-            return Trust.in(clock, commfidesTestRootCa(), commfidesTestCa());
-        }
-
-        private Seid1() {
         }
     }
 
