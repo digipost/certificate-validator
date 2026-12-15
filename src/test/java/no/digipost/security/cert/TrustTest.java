@@ -157,6 +157,27 @@ class TrustTest {
     }
 
     @Test
+    void trust_anchored_in_a_trust_store_makes_every_trusted_certificate_entry_an_anchor() throws Exception {
+        Instant now = Instant.parse("2024-01-01T00:00:00Z");
+        Clock clock = Clock.fixed(now, UTC);
+        GeneratedPki.Ca root = GeneratedPki.selfSignedCa("Root", now.minusSeconds(3600), now.plusSeconds(3600));
+        GeneratedPki.Ca intermediate = GeneratedPki.issueIntermediateCa(root, "Intermediate", now.minusSeconds(3600), now.plusSeconds(3600), 2);
+        X509Certificate leaf = GeneratedPki.issueCertificate(intermediate, "Leaf", now.minusSeconds(3600), now.plusSeconds(3600), 3);
+
+        KeyStore trustStore = KeyStore.getInstance("PKCS12");
+        trustStore.load(null, null);
+        trustStore.setCertificateEntry("intermediate", intermediate.certificate);
+        trustStore.setKeyEntry("private-key", root.keyPair.getPrivate(), new char[0], new X509Certificate[] { root.certificate });
+
+        Trust anchoredTrust = Trust.anchoredIn(clock, trustStore);
+
+        assertAll(
+                () -> assertThat(anchoredTrust.getTrustAnchorCertificates(), contains(intermediate.certificate)),
+                () -> assertThat(anchoredTrust.getTrustedIntermediateCertificates(), aMapWithSize(0)),
+                () -> assertTrue(anchoredTrust.resolveCertPath(leaf).isTrusted()));
+    }
+
+    @Test
     void trust_equality() {
         EqualsVerifier.forClass(Trust.class)
             .withPrefabValues(X509Certificate.class, buypassClass3RootCa(), commfidesRootCa())

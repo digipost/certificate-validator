@@ -25,6 +25,7 @@ import javax.security.auth.x500.X500Principal;
 
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.KeyStoreException;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathBuilder;
 import java.security.cert.CertPathValidator;
@@ -38,6 +39,8 @@ import java.security.cert.TrustAnchor;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -94,6 +97,32 @@ public final class Trust {
                 grouped.getOrDefault(TrustBasis.ANCHOR, emptySet()).stream(),
                 grouped.getOrDefault(TrustBasis.DERIVED, emptySet()).stream(),
                 clock);
+    }
+
+    /**
+     * Construct a Trust from a trust store. Every trusted certificate entry becomes a trust
+     * anchor, as in the JDK; private key entries are ignored. An intermediate CA certificate in
+     * the trust store is therefore a trust anchor, and is never checked for revocation.
+     * <p>
+     * Unlike {@link #in(Clock, X509Certificate...)}, which makes only self-signed certificates
+     * trust anchors, this never throws {@link MissingTrustAnchorException}.
+     *
+     * @param clock the clock to use for asserting certificate validity
+     * @param trustStore the trust store
+     * @return the Trust for the trusted certificate entries of the trust store
+     */
+    public static Trust anchoredIn(Clock clock, KeyStore trustStore) {
+        List<X509Certificate> anchors = new ArrayList<>();
+        try {
+            for (String alias : Collections.list(trustStore.aliases())) {
+                if (trustStore.isCertificateEntry(alias)) {
+                    anchors.add(DigipostSecurity.requireX509(trustStore.getCertificate(alias)));
+                }
+            }
+        } catch (KeyStoreException e) {
+            throw new DigipostSecurityException("Unable to read trusted certificates from the trust store", e);
+        }
+        return new Trust(anchors.stream(), Stream.empty(), clock);
     }
 
     /**
