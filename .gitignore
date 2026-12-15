@@ -8,3 +8,4 @@ target
 .sonatype
 *.pfx
 *.p12
+.wayfinder
