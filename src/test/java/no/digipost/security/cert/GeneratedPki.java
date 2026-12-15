@@ -15,8 +15,15 @@
  */
 package no.digipost.security.cert;
 
+import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.CRLDistPoint;
+import org.bouncycastle.asn1.x509.DistributionPoint;
+import org.bouncycastle.asn1.x509.DistributionPointName;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.jcajce.JcaX509CRLConverter;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -56,10 +63,20 @@ public final class GeneratedPki {
          * @param nextUpdate may be {@code null}, as the field is optional in a CRL
          */
         public X509CRL crl(Instant thisUpdate, Instant nextUpdate, BigInteger... revokedSerialNumbers) {
+            return crlWithCriticalExtension(thisUpdate, nextUpdate, null, null, revokedSerialNumbers);
+        }
+
+        /**
+         * A CRL with a critical extension, e.g. issuing distribution point.
+         */
+        public X509CRL crlWithCriticalExtension(Instant thisUpdate, Instant nextUpdate, ASN1ObjectIdentifier extensionId, ASN1Encodable extensionValue, BigInteger... revokedSerialNumbers) {
             try {
                 JcaX509v2CRLBuilder builder = new JcaX509v2CRLBuilder(certificate.getSubjectX500Principal(), Date.from(thisUpdate));
                 if (nextUpdate != null) {
                     builder.setNextUpdate(Date.from(nextUpdate));
+                }
+                if (extensionId != null) {
+                    builder.addExtension(extensionId, true, extensionValue);
                 }
                 for (BigInteger serialNumber : revokedSerialNumbers) {
                     builder.addCRLEntry(serialNumber, Date.from(thisUpdate), 0);
@@ -73,21 +90,43 @@ public final class GeneratedPki {
 
     public static Ca selfSignedCa(String commonName, Instant notBefore, Instant notAfter) {
         KeyPair keyPair = newKeyPair();
-        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, true));
+        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, true, null));
+    }
+
+    /**
+     * A CA which does not have {@code cRLSign} in its key usage, like Digipost Root CA.
+     */
+    public static Ca selfSignedCaWithoutCrlSign(String commonName, Instant notBefore, Instant notAfter) {
+        KeyPair keyPair = newKeyPair();
+        return new Ca(keyPair, issue(commonName, keyPair, commonName, keyPair, notBefore, notAfter, BigInteger.ONE, true, false, null));
     }
 
     public static X509Certificate issueCertificate(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber) {
-        return issue(commonName, newKeyPair(), issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), false, true);
+        return issueCertificate(issuer, commonName, notBefore, notAfter, serialNumber, null);
+    }
+
+    /**
+     * @param crlUrl the CRL distribution point of the certificate, or {@code null} for none
+     */
+    public static X509Certificate issueCertificate(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber, String crlUrl) {
+        return issue(commonName, newKeyPair(), issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), false, true, crlUrl);
     }
 
     public static Ca issueIntermediateCa(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber) {
+        return issueIntermediateCa(issuer, commonName, notBefore, notAfter, serialNumber, null);
+    }
+
+    /**
+     * @param crlUrl the CRL distribution point of the CA certificate, or {@code null} for none
+     */
+    public static Ca issueIntermediateCa(Ca issuer, String commonName, Instant notBefore, Instant notAfter, long serialNumber, String crlUrl) {
         KeyPair keyPair = newKeyPair();
-        return new Ca(keyPair, issue(commonName, keyPair, issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), true, true));
+        return new Ca(keyPair, issue(commonName, keyPair, issuer.certificate.getSubjectX500Principal().getName(), issuer.keyPair, notBefore, notAfter, BigInteger.valueOf(serialNumber), true, true, crlUrl));
     }
 
     private static X509Certificate issue(
             String subjectCn, KeyPair subjectKeys, String issuerDn, KeyPair issuerKeys,
-            Instant notBefore, Instant notAfter, BigInteger serialNumber, boolean ca, boolean crlSign) {
+            Instant notBefore, Instant notAfter, BigInteger serialNumber, boolean ca, boolean crlSign, String crlUrl) {
         try {
             X500Principal subject = new X500Principal(subjectCn.contains("=") ? subjectCn : "CN=" + subjectCn);
             X500Principal issuer = new X500Principal(issuerDn.contains("=") ? issuerDn : "CN=" + issuerDn);
@@ -95,6 +134,11 @@ public final class GeneratedPki {
                     issuer, serialNumber, Date.from(notBefore), Date.from(notAfter), subject, subjectKeys.getPublic());
             builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(ca));
             builder.addExtension(Extension.keyUsage, true, new KeyUsage(ca ? (KeyUsage.keyCertSign | (crlSign ? KeyUsage.cRLSign : 0)) : KeyUsage.digitalSignature));
+            if (crlUrl != null) {
+                GeneralNames names = new GeneralNames(new GeneralName(GeneralName.uniformResourceIdentifier, crlUrl));
+                builder.addExtension(Extension.cRLDistributionPoints, false,
+                        new CRLDistPoint(new DistributionPoint[] {new DistributionPoint(new DistributionPointName(names), null, null)}));
+            }
             return new JcaX509CertificateConverter().getCertificate(builder.build(signer(issuerKeys)));
         } catch (Exception e) {
             throw new IllegalStateException(e);

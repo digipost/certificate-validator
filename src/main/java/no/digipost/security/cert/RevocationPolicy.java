@@ -16,6 +16,7 @@
 package no.digipost.security.cert;
 
 import java.time.Duration;
+import java.time.Instant;
 
 import static java.util.Objects.requireNonNull;
 
@@ -148,6 +149,16 @@ public abstract class RevocationPolicy {
          */
         public Enabled withAllowedClockSkew(Duration skew) {
             return new Enabled(methods, coverage, acceptMissingRevocationInfo, acceptUndecided, staleResultsWindow, maxAgeWithoutNextUpdate, skew);
+        }
+
+        /**
+         * Whether an OCSP response or CRL is current: issued no later than now, and not past
+         * its nextUpdate (or thisUpdate plus the max age when it has no nextUpdate), both
+         * allowing for clock skew.
+         */
+        boolean isCurrent(Instant thisUpdate, Instant nextUpdate, Instant now) {
+            Instant validUntil = nextUpdate != null ? nextUpdate : thisUpdate.plus(maxAgeWithoutNextUpdate);
+            return !thisUpdate.isAfter(now.plus(allowedClockSkew)) && now.isBefore(validUntil.plus(allowedClockSkew));
         }
 
         @Override
