@@ -20,6 +20,7 @@ import no.digipost.security.ocsp.OcspResponses;
 import no.digipost.security.ocsp.OcspResult;
 import no.digipost.time.ControllableClock;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.ssl.TrustStrategy;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
 import org.bouncycastle.cert.ocsp.CertificateStatus;
@@ -27,6 +28,7 @@ import org.bouncycastle.cert.ocsp.CertificateStatus;
 import java.math.BigInteger;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.security.cert.CertificateException;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -42,6 +44,8 @@ import static no.digipost.security.cert.CertStatus.UNTRUSTED;
 import static no.digipost.security.cert.CertificateValidatorConfig.MOST_STRICT;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
@@ -215,5 +219,35 @@ class CertificateValidatorRevocationPolicyTest {
         CertificateValidator validator = new CertificateValidator(MOST_STRICT.withRevocationPolicy(CRL_ONLY).withStaticCrls(rootCrl(10), intermediateCrl()), rootOnly, brokenHttp);
 
         assertThat(validator.validateCert(leaf, singletonList(intermediate.certificate)), is(REVOKED));
+    }
+
+    @Test
+    void trustStrategyReturnsFalseForOkSoTheTrustStoreValidatesAsWell() throws Exception {
+        TrustStrategy strategy = validator(CRL_ONLY, rootCrl(), intermediateCrl()).asTrustStrategy();
+
+        assertFalse(strategy.isTrusted(new X509Certificate[] {leaf, intermediate.certificate}, "RSA"));
+    }
+
+    @Test
+    void trustStrategyUsesTheRestOfTheChainAsCandidateIntermediates() throws Exception {
+        Trust rootOnly = Trust.in(clock, root.certificate);
+        CertificateValidatorConfig config = MOST_STRICT.withRevocationPolicy(CRL_ONLY).withStaticCrls(rootCrl(), intermediateCrl());
+
+        assertFalse(new CertificateValidator(config, rootOnly, brokenHttp).asTrustStrategy().isTrusted(new X509Certificate[] {leaf, intermediate.certificate}, "RSA"));
+        assertThrows(CertificateException.class, () -> new CertificateValidator(config, rootOnly, brokenHttp).asTrustStrategy().isTrusted(new X509Certificate[] {leaf}, "RSA"));
+    }
+
+    @Test
+    void trustStrategyRejectsRevokedUndecidedAndUntrusted() {
+        X509Certificate[] chain = {leaf, intermediate.certificate};
+        GeneratedPki.Ca otherRoot = GeneratedPki.selfSignedCa("Other root", validFrom, validTo);
+        X509Certificate[] untrustedChain = {GeneratedPki.issueCertificate(otherRoot, "Untrusted leaf", validFrom, validTo, 1)};
+
+        assertAll(
+                () -> assertThrows(CertificateException.class, () -> validator(CRL_ONLY, rootCrl(), intermediateCrl(100)).asTrustStrategy().isTrusted(chain, "RSA")),
+                () -> assertThrows(CertificateException.class, () -> validator(CRL_ONLY).asTrustStrategy().isTrusted(chain, "RSA")),
+                () -> assertThrows(CertificateException.class, () -> validator(RevocationPolicy.DISABLED).asTrustStrategy().isTrusted(untrustedChain, "RSA")),
+                () -> assertThrows(CertificateException.class, () -> validator(CRL_ONLY).asTrustStrategy().isTrusted(new X509Certificate[0], "RSA")),
+                () -> assertThrows(CertificateException.class, () -> validator(CRL_ONLY).asTrustStrategy().isTrusted(new X509Certificate[] {null}, "RSA")));
     }
 }

@@ -20,6 +20,7 @@ import no.digipost.security.DigipostSecurityException;
 import no.digipost.security.ocsp.OcspLookup;
 import no.digipost.security.ocsp.OcspUtils;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.ssl.TrustStrategy;
 import org.bouncycastle.cert.ocsp.BasicOCSPResp;
 import org.bouncycastle.cert.ocsp.CertificateID;
 import org.bouncycastle.cert.ocsp.OCSPException;
@@ -30,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.GeneralSecurityException;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
 import java.time.Duration;
@@ -37,13 +39,13 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import static java.util.Arrays.asList;
@@ -68,7 +70,7 @@ public class CertificateValidator {
 
     private final CertificateValidatorConfig config;
     private final CloseableHttpClient client;
-    private final Map<CacheKey, ResultWithTime> cache = new HashMap<>();
+    private final Map<CacheKey, ResultWithTime> cache = new ConcurrentHashMap<>();
     private final Trust trust;
     private final Clock clock;
     private final CrlChecker crlChecker;
@@ -155,6 +157,40 @@ public class CertificateValidator {
         LOG.debug("Status {} for {} using {} on {}", status, describe(x509Certificate), policy.methods, policy.coverage);
         cache.put(cacheKey, new ResultWithTime(clock.instant(), status, policy.staleResultsWindow));
         return status;
+    }
+
+    /**
+     * An Apache HttpClient {@link TrustStrategy} for TLS. It validates {@code chain[0]} against
+     * the {@link Trust}, with the other certificates in the chain as candidate intermediates,
+     * before any revocation lookup. It returns {@code false} when the status is {@code OK}, so
+     * the trust store validates the chain as well, and throws {@link CertificateException} for
+     * {@code REVOKED}, {@code UNDECIDED} and {@code UNTRUSTED}. It shares the cache and the
+     * configuration of this validator.
+     * <p>
+     * The {@code HttpClient} given to this validator is used for OCSP and CRL lookups, and can
+     * not be the client which this strategy is configured for.
+     * <p>
+     * The {@code Trust} and the trust store of the TLS client should be built from the same
+     * {@link java.security.KeyStore}, see {@link Trust#anchoredIn(Clock, java.security.KeyStore)}.
+     * This is not checked.
+     */
+    public TrustStrategy asTrustStrategy() {
+        return (chain, authType) -> {
+            if (chain == null || chain.length == 0) {
+                throw new CertificateException("Empty certificate chain");
+            }
+            CertStatus status;
+            try {
+                status = validateCert(chain[0], asList(chain).subList(1, chain.length));
+            } catch (RuntimeException e) {
+                // the TLS stack expects CertificateException for a certificate which can not be validated
+                throw new CertificateException("Unable to validate certificate: " + describe(chain[0]), e);
+            }
+            if (status != OK) {
+                throw new CertificateException("Certificate is " + status + ": " + describe(chain[0]));
+            }
+            return false;
+        };
     }
 
     /**
@@ -365,7 +401,7 @@ public class CertificateValidator {
 
         private final Instant reallyExpires;
         private final Instant warnAfter;
-        private Instant expires;
+        private volatile Instant expires;
 
         public ResultWithTime(final Instant validated, final CertStatus status, final Duration staleResultsWindow) {
             this.status = status;
